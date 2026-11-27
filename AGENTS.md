@@ -7,6 +7,7 @@ permissions:
 # STATO DEL PROGETTO E MEMORIA MULTI-AGENTE
 
 ## 📌 Regole di Ingaggio (Global Rules)
+- Al termine di ogni task approvato dal @Critic, passare il controllo a @Optimizer per rifinire il codice e rimuovere file/cartelle temporanee.
 - Ogni agente deve leggere questo file prima di iniziare qualsiasi operazione.
 - Non sovrascrivere il codice scritto da un altro agente senza il consenso del @Critic.
 - Ogni modifica strutturale deve essere registrata nella sezione "Cronologia delle Modifiche".
@@ -25,6 +26,8 @@ permissions:
 - [ ] **Task 3: Code Review e Validazione** - Analisi teorico-musicale degli intervalli e verifica della chiusura dei file binari. - *Assegnato a: @Critic & @Security* - Stato: In Coda
 
 ## 🕒 Cronologia delle Modifiche (Long-term Memory)
+- 2026-11-27: aggiunto al Sequencer Open Voicing (Anti-battimenti) con trasposizione d'ottava delle tensioni, micro-timing proporzionale alle frequenze raddoppiate e coerenza delle sigle/meta-eventi MIDI.
+- 2026-11-27: corretta la corrispondenza biunivoca di add6/add13, 6/9, sus/no5, maj11 e 7#9 e resa coerente la generazione dei meta-eventi MIDI.
 - *Struttura inizializzata. Pronto per la catena di montaggio degli agenti.*
 - 2026-11-02: resa la mappa degli intervalli la fonte unica delle scale predefinite, aggiunta la validazione della scala/armonizzazione e corretto il feedback di riproduzione MIDI.
 - 2026-11-02: aggiunta una scheda sequencer per progressioni di quattro battute, composizione melodica a sedicesimi e esportazione MIDI multitraccia.

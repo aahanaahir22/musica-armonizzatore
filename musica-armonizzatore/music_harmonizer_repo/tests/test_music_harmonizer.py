@@ -105,6 +105,70 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         self.assertEqual(app.get_chord_label([60, 64, 67, 71, 74], root=60), "Cmaj9")
         self.assertEqual(app.get_chord_label([60, 65, 70], root=60), "C7sus4(no5)")
         self.assertEqual(app.get_chord_label([60, 64, 65, 70], root=60), "C7(no5, add11)")
+        self.assertEqual(app.get_chord_label([60, 62, 64, 65, 67, 71], root=60), "Cmaj11")
+        self.assertEqual(app.get_chord_label([60, 62, 63, 65, 67, 71], root=60), "Cm(maj11)")
+
+    def test_chord_labels_recognize_dominant_sharp_nine_without_fifth(self):
+        app = self.make_app_without_tk()
+
+        self.assertEqual(
+            app.get_chord_label([60, 62, 63, 64, 67, 70], root=60),
+            "C7#9",
+        )
+        self.assertEqual(
+            app.get_chord_label([60, 62, 63, 64, 70], root=60),
+            "C7#9(no5)",
+        )
+
+    def test_sus_chords_mark_missing_fifth_and_recognize_six_nine(self):
+        app = self.make_app_without_tk()
+
+        for notes, expected in (
+            ([60, 62], "Csus2(no5)"),
+            ([60, 62, 70], "C7sus2(no5)"),
+            ([60, 65], "Csus4(no5)"),
+            ([60, 65, 70], "C7sus4(no5)"),
+            ([60, 62, 67, 70], "C7sus2"),
+            ([60, 65, 67, 70], "C7sus4"),
+            ([60, 62, 64, 67, 69], "C6/9"),
+            ([60, 62, 63, 67, 69], "Cm6/9"),
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(app.get_chord_label(notes, root=60), expected)
+
+    def test_chord_labels_distinguish_sixths_from_thirteenths(self):
+        app = self.make_app_without_tk()
+
+        self.assertEqual(app.get_chord_label([60, 69], root=60), "Cno3(add6)")
+        self.assertEqual(
+            app.get_chord_label([60, 69], root=60, open_voicing=True),
+            "Cno3(add13)",
+        )
+        self.assertEqual(app.get_chord_label([60, 64, 67, 69], root=60), "C6")
+        self.assertEqual(app.get_chord_label([60, 63, 67, 69], root=60), "Cm6")
+        self.assertEqual(
+            app.get_chord_label(
+                [60, 64, 67, 69], root=60, open_voicing=True
+            ),
+            "C6",
+        )
+        self.assertEqual(
+            app.get_chord_label(
+                [60, 63, 67, 69], root=60, open_voicing=True
+            ),
+            "Cm6",
+        )
+        self.assertEqual(
+            app.get_chord_label([60, 64, 70, 62, 69], root=60),
+            "C7(no5, add9, add13)",
+        )
+        for notes, expected in (
+            ([60, 62, 64, 67, 69, 70], "C13"),
+            ([60, 62, 64, 67, 69, 71], "Cmaj13"),
+            ([60, 62, 63, 67, 69, 70], "Cm13"),
+        ):
+            with self.subTest(notes=notes):
+                self.assertEqual(app.get_chord_label(notes, root=60), expected)
 
     def test_harmonic_implication_identifies_major_dominant(self):
         app = self.make_app_without_tk()
@@ -507,6 +571,41 @@ class MusicHarmonizerAppTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     app.build_chord_notes(60, "terze", voices, [60, 62, 64, 65, 67, 69, 71, 72])
 
+    def test_open_voicing_raises_thirds_and_tensions_without_midi_wrap(self):
+        app = self.make_app_without_tk()
+        scale = [60, 62, 64, 65, 67, 69, 71, 72]
+
+        close = app.build_chord_notes(60, "terze", 3, scale)
+        opened = app.build_chord_notes(
+            60, "terze", 3, scale, open_voicing=True
+        )
+        self.assertEqual(close, [60, 64, 67])
+        self.assertEqual(opened, [60, 76, 67])
+
+        fallback_close = app.build_chord_notes(60, "terze", 3, scale=None)
+        fallback_open = app.build_chord_notes(
+            60, "terze", 3, scale=None, open_voicing=True
+        )
+        self.assertEqual(fallback_open, [60, 76, 68])
+        self.assertEqual(fallback_close, [60, 64, 68])
+
+        near_ceiling_scale = [120, 122, 124, 125, 127, 129, 131, 132]
+        near_ceiling = app.build_chord_notes(
+            120, "terze", 3, near_ceiling_scale, open_voicing=True
+        )
+        self.assertEqual(near_ceiling, [120, 124, 127])
+        self.assertTrue(all(0 <= note <= 127 for note in near_ceiling))
+
+        transposed_to_limit = app.build_chord_notes(
+            111,
+            "terze",
+            3,
+            [111, 113, 115, 116, 118, 120, 122, 123],
+            open_voicing=True,
+        )
+        self.assertEqual(transposed_to_limit, [111, 127, 118])
+        self.assertTrue(all(0 <= note <= 127 for note in transposed_to_limit))
+
     def test_midi_generation_rejects_invalid_options(self):
         app = self.make_app_without_tk()
         app.TPB = 480
@@ -643,7 +742,7 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         metadata = app.sequencer_channel_metadata["Accordi"][0]
         self.assertEqual(metadata["root_note"], 60)
         self.assertEqual(metadata["cycles_per_quarter"], 156)
-        self.assertEqual(metadata["cycles"], 624)
+        self.assertEqual(metadata["cycles"], 627)
         self.assertGreater(metadata["shift_ms"], 0)
         self.assertEqual(len(app.sequencer_channel_metadata["Accordi"]), 4)
         self.assertEqual(app.sequencer_channel_metadata["Melodia"], [])
@@ -659,13 +758,24 @@ class MusicHarmonizerAppTests(unittest.TestCase):
             for tick, message in track_events
             if message.type == "note_on"
         )
-        self.assertEqual(first_note_on_tick, metadata["shift_ticks"])
+        self.assertEqual(
+            first_note_on_tick, metadata["chord_start_shift_ticks"]
+        )
         first_note_off_tick = next(
             tick
             for tick, message in track_events
-            if message.type == "note_off"
+            if message.type == "note_off" and message.note == metadata["root_note"]
         )
-        self.assertEqual(first_note_off_tick, app.TPB * 4)
+        root_pitch_metadata = next(
+            item
+            for item in metadata["pitch_metadata"]
+            if item["pitch"] == metadata["root_note"]
+        )
+        self.assertEqual(
+            first_note_off_tick - first_note_on_tick,
+            root_pitch_metadata["gate_ticks"],
+        )
+        self.assertLessEqual(first_note_off_tick, app.TPB * 4)
         chord_text = next(
             (tick, message.text)
             for tick, message in track_events
@@ -675,7 +785,205 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         self.assertEqual(chord_text[1], metadata["text"])
         self.assertIn("I Grado - C", chord_text[1])
         self.assertTrue(chord_text[1].endswith("(Quarte)"))
-        self.assertEqual(first_note_off_tick - first_note_on_tick, metadata["gate_ticks"])
+        self.assertEqual(
+            first_note_off_tick - first_note_on_tick,
+            metadata["gate_ticks"],
+        )
+        self.assertEqual(
+            next(message.name for message in midi.tracks[1] if message.type == "track_name"),
+            "Accordi",
+        )
+        self.assertEqual(
+            next(message.name for message in midi.tracks[2] if message.type == "track_name"),
+            "Melodia",
+        )
+        first_chord_pitches = [
+            message.note
+            for tick, message in track_events
+            if tick == first_note_on_tick and message.type == "note_on"
+        ]
+        label_from_midi_pitches = app.get_chord_label(
+            first_chord_pitches,
+            root=metadata["root_note"],
+        )
+        self.assertEqual(metadata["name"], label_from_midi_pitches)
+        self.assertEqual(
+            chord_text[1],
+            f"I Grado - {label_from_midi_pitches} (Quarte)",
+        )
+
+    def test_open_voicing_midi_timing_metadata_and_roundtrip(self):
+        app = self.make_app_without_tk()
+        app.C = 60
+        app.TPB = 480
+        app.sequencer_bars = 4
+        app.sequencer_steps_per_bar = 16
+        app.scale_map = {"maggiore": [0, 2, 4, 5, 7, 9, 11, 12]}
+
+        midi = app.build_sequencer_midi(
+            "C",
+            "maggiore",
+            100,
+            [0, 4, 5, 3],
+            set(),
+            open_voicing=True,
+        )
+        chord_metadata = app.sequencer_channel_metadata["Accordi"][0]
+        pitch_metadata = next(
+            item
+            for item in chord_metadata["pitch_metadata"]
+            if item["transposed"]
+        )
+        self.assertEqual(pitch_metadata["pitch"], 76)
+        self.assertEqual(pitch_metadata["source_pitch"], 64)
+        self.assertTrue(pitch_metadata["open_voicing"])
+        self.assertEqual(
+            pitch_metadata["frequency_hz"],
+            440.0 * 2 ** ((64 - 69) / 12) * 2,
+        )
+        self.assertEqual(
+            pitch_metadata["duration_ticks"],
+            max(1, chord_metadata["duration_ticks"] // 2),
+        )
+        expected_timing = app.get_note_phase_alignment_metadata(
+            76,
+            100,
+            pitch_metadata["duration_ticks"] / app.TPB,
+        )
+        expected_gate = round(
+            expected_timing["gate_ms"]
+            / expected_timing["quarter_ms"]
+            * app.TPB
+        )
+        self.assertEqual(pitch_metadata["gate_ticks"], expected_gate)
+        root_pitch_metadata = next(
+            item
+            for item in chord_metadata["pitch_metadata"]
+            if item["pitch"] == 60
+        )
+        self.assertEqual(root_pitch_metadata["cycles"], 627)
+        for item in chord_metadata["pitch_metadata"]:
+            timing = app.get_note_phase_alignment_metadata(
+                item["pitch"],
+                100,
+                item["duration_ticks"] / app.TPB,
+            )
+            self.assertEqual(item["cycles"], timing["cycles"])
+            self.assertAlmostEqual(item["gate_ms"], timing["gate_ms"])
+            self.assertEqual(
+                item["shift_ticks"] + item["gate_ticks"],
+                item["duration_ticks"],
+            )
+        self.assertTrue({
+                "open_voicing",
+                "transposed",
+                "frequency_hz",
+                "cycles",
+                "duration_ticks",
+                "gate_ticks",
+                "shift_ticks",
+            } <= pitch_metadata.keys())
+
+        chord_events = list(self._absolute_events(midi.tracks[1]))
+        note_on_ticks = {
+            tick
+            for tick, message in chord_events
+            if message.type == "note_on"
+        }
+        text_ticks = {
+            tick for tick, message in chord_events if message.type == "text"
+        }
+        self.assertEqual(len(note_on_ticks), 4)
+        self.assertEqual(len(text_ticks), 4)
+        self.assertEqual(min(text_ticks), min(note_on_ticks))
+        first_chord_start = min(note_on_ticks)
+        first_chord_note_on_ticks = {
+            tick
+            for tick, message in chord_events
+            if tick == first_chord_start and message.type == "note_on"
+        }
+        self.assertEqual(first_chord_note_on_ticks, {first_chord_start})
+        first_chord_pitches = {
+            message.note
+            for tick, message in chord_events
+            if tick == first_chord_start and message.type == "note_on"
+        }
+        self.assertEqual(first_chord_pitches, {60, 67, 76})
+        opened_note_off_tick = next(
+            tick
+            for tick, message in chord_events
+            if message.type == "note_off" and message.note == 76
+        )
+        self.assertEqual(
+            opened_note_off_tick - first_chord_start,
+            pitch_metadata["gate_ticks"],
+        )
+        text_event = next(
+            (tick, message.text)
+            for tick, message in chord_events
+            if message.type == "text"
+        )
+        self.assertEqual(text_event[0], first_chord_start)
+        self.assertEqual(text_event[1], chord_metadata["text"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "open-voicing.mid")
+            midi.save(path)
+            loaded = music_harmonizer.MidiFile(path)
+            loaded_events = list(self._absolute_events(loaded.tracks[1]))
+            loaded_text = next(
+                (tick, message.text)
+                for tick, message in loaded_events
+                if message.type == "text"
+            )
+            loaded_notes = {
+                (tick, message.note)
+                for tick, message in loaded_events
+                if message.type == "note_on"
+            }
+            self.assertEqual(loaded_text, text_event)
+            self.assertIn((first_chord_start, 76), loaded_notes)
+
+    def test_open_voicing_midi_label_uses_add13_without_third(self):
+        app = self.make_app_without_tk()
+        app.C = 60
+        app.TPB = 480
+        app.sequencer_bars = 4
+        app.sequencer_steps_per_bar = 16
+        app.scale_map = {}
+        app.sequencer_custom_scale_intervals = [0, 2, 9, 10, 11, 12]
+
+        midi = app.build_sequencer_midi(
+            "C",
+            "personale",
+            100,
+            [0, 0, 0, 0],
+            set(),
+            open_voicing=True,
+        )
+        metadata = app.sequencer_channel_metadata["Accordi"][0]
+        self.assertIn("add13", metadata["name"])
+        self.assertNotIn("add6", metadata["name"])
+        self.assertEqual(metadata["name"], "Cno3(add13)")
+
+        first_start = min(
+            tick
+            for tick, message in self._absolute_events(midi.tracks[1])
+            if message.type == "note_on"
+        )
+        first_chord_notes = [
+            message.note
+            for tick, message in self._absolute_events(midi.tracks[1])
+            if tick == first_start and message.type == "note_on"
+        ]
+        self.assertEqual(
+            metadata["name"],
+            app.get_chord_label(
+                first_chord_notes,
+                root=metadata["root_note"],
+                open_voicing=True,
+            ),
+        )
 
     def test_chord_duration_and_preceding_pause_are_applied_to_midi_timing(self):
         app = self.make_app_without_tk()
@@ -700,16 +1008,22 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         metadata = app.sequencer_channel_metadata["Accordi"][0]
         events = list(self._absolute_events(midi.tracks[1]))
         note_on_tick = next(tick for tick, message in events if message.type == "note_on")
-        note_off_tick = next(tick for tick, message in events if message.type == "note_off")
+        note_off_tick = next(
+            tick
+            for tick, message in events
+            if message.type == "note_off" and message.note == metadata["root_note"]
+        )
         self.assertEqual(metadata["duration_beats"], 2.0)
         self.assertEqual(metadata["pause_beats"], 0.5)
         self.assertEqual(metadata["duration_ticks"], 2 * app.TPB)
         self.assertEqual(metadata["pause_ticks"], app.TPB // 2)
-        self.assertEqual(note_on_tick, metadata["pause_ticks"] + metadata["shift_ticks"])
+        self.assertEqual(
+            note_on_tick,
+            metadata["pause_ticks"] + metadata["chord_start_shift_ticks"],
+        )
         self.assertEqual(metadata["shift_ticks"], metadata["micro_shift_ticks"])
         self.assertEqual(metadata["start_offset_ticks"], note_on_tick)
         self.assertGreaterEqual(note_on_tick, metadata["pause_ticks"])
-        self.assertEqual(note_off_tick, metadata["pause_ticks"] + metadata["duration_ticks"])
         self.assertEqual(note_off_tick - note_on_tick, metadata["gate_ticks"])
         self.assertEqual(
             sum(message.time for message in midi.tracks[1]),
@@ -813,7 +1127,9 @@ class MusicHarmonizerAppTests(unittest.TestCase):
         for item in first_bar:
             self.assertEqual(
                 item["start_offset_ticks"],
-                cursor + item["pause_ticks"] + item["shift_ticks"],
+                cursor
+                + item["pause_ticks"]
+                + item["chord_start_shift_ticks"],
             )
             cursor += item["pause_ticks"] + item["duration_ticks"]
         self.assertEqual(cursor, app.TPB * 4)

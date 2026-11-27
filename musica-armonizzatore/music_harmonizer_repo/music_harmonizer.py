@@ -443,6 +443,7 @@ class MusicHarmonizerApp:
 
         ttk.Label(controls, text="Scala:").pack(side=tk.LEFT, padx=(0, 3))
         self.sequencer_scale_var = tk.StringVar(value="maggiore")
+        self.sequencer_open_voicing_var = tk.BooleanVar(value=False)
         ttk.Combobox(
             controls,
             textvariable=self.sequencer_scale_var,
@@ -649,6 +650,9 @@ class MusicHarmonizerApp:
 
         self.sequencer_scale_var.trace_add("write", self.refresh_sequencer_chords)
         self.sequencer_key_var.trace_add("write", self.refresh_sequencer_chords)
+        self.sequencer_open_voicing_var.trace_add(
+            "write", self.refresh_sequencer_chords
+        )
         self.render_sequencer_progression_page()
         self.refresh_sequencer_chords()
 
@@ -687,6 +691,11 @@ class MusicHarmonizerApp:
         ttk.Button(actions, text="Copia", command=self.copy_sequencer_notes).pack(side=tk.LEFT, padx=2)
         ttk.Button(actions, text="Incolla", command=self.arm_sequencer_paste).pack(side=tk.LEFT, padx=2)
         ttk.Button(actions, text="▶ Ascolta", command=self.play_sequencer).pack(side=tk.LEFT, padx=2)
+        ttk.Checkbutton(
+            actions,
+            text="Open Voicing (Anti-battimenti)",
+            variable=self.sequencer_open_voicing_var,
+        ).pack(side=tk.LEFT, padx=4)
         ttk.Label(actions, text="Loop battuta:").pack(side=tk.LEFT, padx=(8, 2))
         self.sequencer_loop_bar_var = tk.StringVar(value="1")
         ttk.Spinbox(
@@ -1007,10 +1016,15 @@ class MusicHarmonizerApp:
 
     def get_sequencer_chord_options(self):
         scale = self.get_sequencer_scale()
+        open_voicing = self.get_sequencer_open_voicing()
         return tuple(
-            f"{degree + 1} - {self.get_chord_label(self.build_chord_notes(root, 'terze', 3, scale), root=root)}"
+            f"{degree + 1} - {self.get_chord_label(self.build_chord_notes(root, 'terze', 3, scale, open_voicing=open_voicing), root=root, open_voicing=open_voicing)}"
             for degree, root in enumerate(scale[:-1])
         )
+
+    def get_sequencer_open_voicing(self):
+        variable = getattr(self, "sequencer_open_voicing_var", None)
+        return bool(variable.get()) if variable is not None else False
 
     def get_sequencer_chord_slots(self):
         scale_size = len(self.get_sequencer_scale()) - 1
@@ -1481,8 +1495,13 @@ class MusicHarmonizerApp:
                         degree = int(match.group(1)) - 1
                     degree = min(max(degree, 0), scale_size - 1)
                     root = scale[degree]
-                    chord = self.build_chord_notes(root, "terze", 3, scale)
-                    label = self.get_chord_label(chord, root=root)
+                    open_voicing = self.get_sequencer_open_voicing()
+                    chord = self.build_chord_notes(
+                        root, "terze", 3, scale, open_voicing=open_voicing
+                    )
+                    label = self.get_chord_label(
+                        chord, root=root, open_voicing=open_voicing
+                    )
                     chord_var.set(f"{degree + 1} - {label}")
             options = self.get_sequencer_chord_options()
             for slot, combos in enumerate(self.sequencer_chord_slot_combos):
@@ -1865,6 +1884,7 @@ class MusicHarmonizerApp:
         chord_durations=None,
         chord_pauses=None,
         chord_slots=None,
+        open_voicing=False,
     ):
         if not 40 <= bpm <= 200:
             raise ValueError("Il BPM deve essere compreso tra 40 e 200")
@@ -2061,7 +2081,16 @@ class MusicHarmonizerApp:
                     for degree, duration_beats, pause_beats, slot in bar_timings:
                         root_note = scale[degree]
                         chord_notes = self.build_chord_notes(
-                            root_note, armonia, voices, scale
+                            root_note,
+                            armonia,
+                            voices,
+                            scale,
+                            open_voicing=open_voicing,
+                        )
+                        closed_chord_notes = (
+                            self.build_chord_notes(root_note, armonia, voices, scale)
+                            if open_voicing
+                            else chord_notes
                         )
                         timing = self.get_phase_alignment_metadata(
                             root_note, bpm, beats_per_chord=duration_beats
@@ -2074,18 +2103,71 @@ class MusicHarmonizerApp:
                         duration_ticks = round(duration_beats * self.TPB)
                         pause_ticks = round(pause_beats * self.TPB)
                         gate_ticks = min(duration_ticks, max(1, gate_ticks))
-                        micro_shift_ticks = duration_ticks - gate_ticks
-                        shift_ticks = micro_shift_ticks
                         nominal_start = cursor_ticks + pause_ticks
-                        start = bar_start + nominal_start + shift_ticks - loop_offset
-                        end = (
+                        pitch_metadata = []
+                        for pitch, closed_pitch in zip(
+                            chord_notes, closed_chord_notes
+                        ):
+                            transposed = pitch != closed_pitch
+                            pitch_duration_ticks = (
+                                max(1, duration_ticks // 2)
+                                if transposed
+                                else duration_ticks
+                            )
+                            actual_duration_beats = (
+                                pitch_duration_ticks / self.TPB
+                            )
+                            pitch_timing = self.get_note_phase_alignment_metadata(
+                                pitch, bpm, actual_duration_beats
+                            )
+                            pitch_gate_ticks = round(
+                                pitch_timing["gate_ms"]
+                                / pitch_timing["quarter_ms"]
+                                * self.TPB
+                            )
+                            pitch_gate_ticks = min(
+                                pitch_duration_ticks,
+                                max(1, pitch_gate_ticks),
+                            )
+                            pitch_metadata.append({
+                                "pitch": pitch,
+                                "source_pitch": closed_pitch,
+                                "open_voicing": bool(open_voicing),
+                                "transposed": transposed,
+                                "frequency_hz": pitch_timing["frequency_hz"],
+                                "cycles": pitch_timing["cycles"],
+                                "duration_beats": actual_duration_beats,
+                                "duration_ticks": pitch_duration_ticks,
+                                "gate_ms": pitch_timing["gate_ms"],
+                                "gate_ticks": pitch_gate_ticks,
+                                "shift_ms": pitch_timing["shift_ms"],
+                                "shift_ticks": (
+                                    pitch_duration_ticks - pitch_gate_ticks
+                                ),
+                            })
+                        root_pitch_metadata = next(
+                            item
+                            for item in pitch_metadata
+                            if item["pitch"] == root_note
+                        )
+                        chord_start_shift_ticks = min(
+                            item["shift_ticks"] for item in pitch_metadata
+                        )
+                        chord_start_shift_ms = (
+                            chord_start_shift_ticks
+                            * timing["quarter_ms"]
+                            / self.TPB
+                        )
+                        start = (
                             bar_start
                             + nominal_start
-                            + duration_ticks
+                            + chord_start_shift_ticks
                             - loop_offset
                         )
                         chord_name = self.get_chord_label(
-                            chord_notes, root=root_note
+                            chord_notes,
+                            root=root_note,
+                            open_voicing=open_voicing,
                         )
                         degree_names = (
                             "I",
@@ -2113,24 +2195,34 @@ class MusicHarmonizerApp:
                             "name": chord_name,
                             "text": chord_text,
                             "root_note": root_note,
-                            "frequency_hz": timing["frequency_hz"],
+                            "frequency_hz": root_pitch_metadata["frequency_hz"],
                             "cycles_per_quarter": timing["cycles_per_quarter"],
-                            "cycles": timing["cycles"],
-                            "gate_ms": timing["gate_ms"],
-                            "shift_ms": timing["shift_ms"],
+                            "cycles": root_pitch_metadata["cycles"],
+                            "gate_ms": root_pitch_metadata["gate_ms"],
+                            "shift_ms": root_pitch_metadata["shift_ms"],
+                            "chord_start_shift_ms": chord_start_shift_ms,
+                            "chord_start_shift_ticks": chord_start_shift_ticks,
                             "duration_beats": duration_beats,
                             "pause_beats": pause_beats,
                             "duration_ticks": duration_ticks,
                             "pause_ticks": pause_ticks,
-                            "micro_shift_ticks": micro_shift_ticks,
-                            "gate_ticks": gate_ticks,
-                            "shift_ticks": shift_ticks,
-                            "start_offset_ticks": nominal_start + shift_ticks,
+                            "micro_shift_ticks": root_pitch_metadata["shift_ticks"],
+                            "gate_ticks": root_pitch_metadata["gate_ticks"],
+                            "shift_ticks": root_pitch_metadata["shift_ticks"],
+                            "start_offset_ticks": (
+                                nominal_start + chord_start_shift_ticks
+                            ),
+                            "pitch_metadata": pitch_metadata,
                         })
                         events.append((start, 1, MetaMessage("text", text=chord_text)))
-                        for pitch in chord_notes:
+                        for pitch_details in pitch_metadata:
+                            pitch = pitch_details["pitch"]
                             events.append((start, 1, Message("note_on", note=pitch, velocity=58)))
-                            events.append((end, 0, Message("note_off", note=pitch, velocity=0)))
+                            events.append((
+                                start + pitch_details["gate_ticks"],
+                                0,
+                                Message("note_off", note=pitch, velocity=0),
+                            ))
                         cursor_ticks = nominal_start + duration_ticks
             else:
                 for step, pitch in melody_notes:
@@ -2209,6 +2301,7 @@ class MusicHarmonizerApp:
                 chord_durations=self.get_sequencer_chord_timing()[0],
                 chord_pauses=self.get_sequencer_chord_timing()[1],
                 chord_slots=self.get_sequencer_chord_slots(),
+                open_voicing=self.get_sequencer_open_voicing(),
             )
             filename = os.path.join(self._temp_directory.name, "sequencer.mid")
             midi.save(filename)
@@ -2247,6 +2340,7 @@ class MusicHarmonizerApp:
                 chord_durations=self.get_sequencer_chord_timing()[0],
                 chord_pauses=self.get_sequencer_chord_timing()[1],
                 chord_slots=self.get_sequencer_chord_slots(),
+                open_voicing=self.get_sequencer_open_voicing(),
             )
             filename = os.path.join(self._temp_directory.name, "sequencer-loop.mid")
             midi.save(filename)
@@ -2281,6 +2375,7 @@ class MusicHarmonizerApp:
                 chord_durations=self.get_sequencer_chord_timing()[0],
                 chord_pauses=self.get_sequencer_chord_timing()[1],
                 chord_slots=self.get_sequencer_chord_slots(),
+                open_voicing=self.get_sequencer_open_voicing(),
             )
             save_path = filedialog.asksaveasfilename(
                 defaultextension=".mid",
@@ -2389,7 +2484,9 @@ class MusicHarmonizerApp:
         intervals = tuple(sorted({(pc - root) % 12 for pc in pitch_classes}))
         return self.intervals_to_formula(intervals)
 
-    def get_chord_label(self, chord_notes, root=None, root_name=None):
+    def get_chord_label(
+        self, chord_notes, root=None, root_name=None, open_voicing=False
+    ):
         if not chord_notes:
             return ""
 
@@ -2412,6 +2509,8 @@ class MusicHarmonizerApp:
             (0, 3, 7, 11): "{}m(maj7)",
             (0, 4, 7, 9): "{}6",
             (0, 3, 7, 9): "{}m6",
+            (0, 2, 4, 7, 9): "{}6/9",
+            (0, 2, 3, 7, 9): "{}m6/9",
             (0, 2, 4, 7): "{}add9",
             (0, 2, 3, 7): "{}m(add9)",
             (0, 2, 4, 7, 10): "{}9",
@@ -2419,7 +2518,9 @@ class MusicHarmonizerApp:
             (0, 2, 3, 7, 10): "{}m9",
             (0, 2, 3, 7, 11): "{}m(maj9)",
             (0, 2, 4, 5, 7, 10): "{}11",
+            (0, 2, 4, 5, 7, 11): "{}maj11",
             (0, 2, 3, 5, 7, 10): "{}m11",
+            (0, 2, 3, 5, 7, 11): "{}m(maj11)",
             (0, 2, 4, 7, 9, 10): "{}13",
             (0, 2, 4, 7, 9, 11): "{}maj13",
             (0, 2, 3, 7, 9, 10): "{}m13",
@@ -2439,7 +2540,9 @@ class MusicHarmonizerApp:
             template = chord_templates.get(intervals)
             if template:
                 return template.format(display_root)
-            return self.get_standard_chord_fallback(display_root, intervals)
+            return self.get_standard_chord_fallback(
+                display_root, intervals, open_voicing=open_voicing
+            )
 
         def candidate_label(root):
             intervals = tuple(sorted((pc - root) % 12 for pc in pitch_classes))
@@ -2455,25 +2558,45 @@ class MusicHarmonizerApp:
         root = min(chord_notes) % 12
         root_name = self.get_pitch_name(root)
         intervals = tuple(sorted({(pc - root) % 12 for pc in pitch_classes}))
-        return self.get_standard_chord_fallback(root_name, intervals)
+        return self.get_standard_chord_fallback(
+            root_name, intervals, open_voicing=open_voicing
+        )
 
     @staticmethod
-    def get_standard_chord_fallback(root_name, intervals):
+    def get_standard_chord_fallback(root_name, intervals, open_voicing=False):
         interval_names = {
             1: "b9",
             2: "9",
             5: "11",
             6: "#11",
             8: "b13",
-            9: "13",
+            9: "6",
         }
+        if (
+            open_voicing
+            and 9 in intervals
+            and 3 not in intervals
+            and 4 not in intervals
+        ):
+            interval_names[9] = "13"
+        # A pitch-class 9 is a sixth by default. Call it a thirteenth only
+        # when the voicing also contains a seventh and the ninth extension.
+        has_extended_thirteenth = (
+            9 in intervals
+            and 2 in intervals
+            and (10 in intervals or 11 in intervals)
+        )
+        if has_extended_thirteenth:
+            interval_names[9] = "13"
         has_minor_third = 3 in intervals
         has_major_third = 4 in intervals
         has_fifth = 7 in intervals
         has_flat_seventh = 10 in intervals
         has_major_seventh = 11 in intervals
 
-        if has_minor_third and 6 in intervals and not has_fifth:
+        if has_major_third and has_minor_third and has_flat_seventh:
+            quality = "7#9" if has_fifth else "7#9(no5)"
+        elif has_minor_third and 6 in intervals and not has_fifth:
             quality = "dim"
         elif has_minor_third and has_fifth and has_flat_seventh:
             quality = "m7"
@@ -2489,8 +2612,12 @@ class MusicHarmonizerApp:
             quality = ""
         elif not has_minor_third and not has_major_third and 5 in intervals:
             quality = "7sus4" if has_flat_seventh else "maj7sus4" if has_major_seventh else "sus4"
+            if not has_fifth:
+                quality += "(no5)"
         elif not has_minor_third and not has_major_third and 2 in intervals:
             quality = "7sus2" if has_flat_seventh else "maj7sus2" if has_major_seventh else "sus2"
+            if not has_fifth:
+                quality += "(no5)"
         elif has_major_third and has_flat_seventh:
             quality = "7(no5)" if not has_fifth else "7"
         elif has_major_third and has_major_seventh:
@@ -2502,15 +2629,18 @@ class MusicHarmonizerApp:
         else:
             quality = "no3" if not has_fifth else "5(no3)"
 
-        represented = {0, 3, 4, 7, 10, 11}
-        if quality.endswith("sus4"):
-            represented.add(5)
-        if quality.endswith("sus2"):
-            represented.add(2)
         modifiers = []
         if quality.endswith("(no5)"):
             quality = quality[:-5]
             modifiers.append("no5")
+
+        represented = {0, 3, 4, 7, 10, 11}
+        if quality.startswith("7#9"):
+            represented.update({2, 3})
+        if quality.endswith("sus4"):
+            represented.add(5)
+        if quality.endswith("sus2"):
+            represented.add(2)
         modifiers.extend(
             f"add{interval_names[interval]}"
             for interval in intervals
@@ -2762,7 +2892,9 @@ class MusicHarmonizerApp:
             })
         return rows
 
-    def build_chord_notes(self, root, armonia, voices, scale=None):
+    def build_chord_notes(
+        self, root, armonia, voices, scale=None, open_voicing=False
+    ):
         if not 1 <= voices <= 8:
             raise ValueError("Il numero di voci deve essere compreso tra 1 e 8")
 
@@ -2796,7 +2928,7 @@ class MusicHarmonizerApp:
                 while note < 0:
                     note += 12
                 chord_notes.append(note)
-            return chord_notes
+            return self.apply_open_voicing(root, chord_notes, open_voicing)
 
         base_scale = scale
         if len(scale) > 1 and scale[-1] - scale[0] == 12:
@@ -2811,7 +2943,13 @@ class MusicHarmonizerApp:
             root_index = base_pcs.index(root_pc)
         except ValueError:
             # Se la root non è nella scala, usa il semitono fisso come fallback.
-            return self.build_chord_notes(root, armonia, voices, scale=None)
+            return self.build_chord_notes(
+                root,
+                armonia,
+                voices,
+                scale=None,
+                open_voicing=open_voicing,
+            )
 
         len_base = len(base_scale)
         for k in range(voices):
@@ -2824,7 +2962,22 @@ class MusicHarmonizerApp:
             while note < 0:
                 note += 12
             chord_notes.append(note)
-        return chord_notes
+        return self.apply_open_voicing(root, chord_notes, open_voicing)
+
+    @staticmethod
+    def apply_open_voicing(root, chord_notes, open_voicing=False):
+        """Raise thirds and 2/4/6 tensions an octave without exceeding MIDI 127."""
+        if not open_voicing:
+            return chord_notes
+        root_pitch_class = root % 12
+        upper_voice_pitch_classes = {2, 3, 4, 5, 9}
+        return [
+            note + 12
+            if (note - root_pitch_class) % 12 in upper_voice_pitch_classes
+            and note + 12 <= 127
+            else note
+            for note in chord_notes
+        ]
 
     def genera_e_ascolta_note(self):
         try:
